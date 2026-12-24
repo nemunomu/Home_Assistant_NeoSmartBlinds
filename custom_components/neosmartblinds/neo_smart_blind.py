@@ -17,6 +17,7 @@ from .const import (
     CMD_MICRO_UP2,
     CMD_MICRO_DOWN2,
     DEFAULT_IO_TIMEOUT,
+    DEFAULT_RESPONSE_TIMEOUT,
     DEFAULT_COMMAND_AGGREGATION_PERIOD,
     DEFAULT_COMMAND_BACKOFF
 )
@@ -36,6 +37,7 @@ class NeoParentBlind(object):
         self._wait = asyncio.Event()
         self._wait_done = asyncio.Event()
         self._lock_command_runner = False
+        self._result = None
 
     def add_child(self):
         self._child_count += 1
@@ -76,7 +78,8 @@ class NeoParentBlind(object):
     IGNORE = 1
     USE_DEVICE = 2
 
-    def done(self):
+    def done(self, result):
+        self._result = result
         self._wait_done.set()
 
     def fulfilled(self):
@@ -93,7 +96,9 @@ class NeoParentBlind(object):
         return NeoParentBlind.IGNORE
 
     async def async_wait_done(self):
+        """Wait for the group command to be sent and return its result"""
         await asyncio.create_task(self._wait_done.wait())
+        return self._result
 
     async def async_backoff(self):
         now = time.time()
@@ -184,24 +189,27 @@ class NeoCommandSender(object):
         # if parent fulfilled, use it else continue
         if action == NeoParentBlind.USE_DEVICE:
             _LOGGER.debug("{}, issuing command, {}".format(self._device, command))
-            await async_backoff()
             if intent_registered:
+                # Withdraw before waiting, otherwise a later request could be aggregated with this one
+                # and this blind would receive both the individual and the group command
                 parent.unregister_intent()
+            await async_backoff()
             return await self.async_send_command_to_device(command, self._device)
         elif action == NeoParentBlind.CHANGE_DEVICE:
             _LOGGER.debug("{}, issuing to group command ({}) instead {}".format(self._device, command, parent_device))
             await async_backoff()
             result = await self.async_send_command_to_device(command, parent_device)
             if intent_registered:
-                parent.done()
+                parent.done(result)
                 parent.unregister_intent()
             return result
         else:
             _LOGGER.debug("{}, aggregated to group command, {}".format(self._device, command))
+            result = True
             if intent_registered:
-                await parent.async_wait_done()
+                result = await parent.async_wait_done()
                 parent.unregister_intent()
-            return True
+            return result
 
     async def async_send_command_to_device(self, command, device):
         _LOGGER.error("I should do something but I cannot!")
@@ -226,8 +234,12 @@ class NeoTcpCommandSender(NeoCommandSender):
             writer.write(complete_command.encode())
             await writer.drain()
 
-            response = await reader.read()
-            _LOGGER.debug("{}, Rx: {}".format(device, response.decode()))
+            try:
+                response = await asyncio.wait_for(reader.read(), timeout=DEFAULT_RESPONSE_TIMEOUT)
+                _LOGGER.debug("{}, Rx: {}".format(device, response.decode()))
+            except asyncio.TimeoutError:
+                # The command has been sent, the hub just hasn't closed the connection
+                _LOGGER.debug("{}, connection still open after {}s".format(device, DEFAULT_RESPONSE_TIMEOUT))
 
             writer.close()
             await writer.wait_closed()

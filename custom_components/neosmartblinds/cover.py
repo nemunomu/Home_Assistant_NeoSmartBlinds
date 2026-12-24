@@ -527,12 +527,53 @@ class NeoSmartBlindsCover(CoverEntity, RestoreEntity):
             self._current_action = ACTION_STOPPED
         
     async def async_open_cover_tilt(self, **kwargs):
-        await self._client.async_open_cover_tilt()
-        """Open the cover tilt."""
-        
+        """Open the cover tilt (micro-up), moving to the next configured position above, if any."""
+        await self.async_micro_step(True)
+
     async def async_close_cover_tilt(self, **kwargs):
-        await self._client.async_close_cover_tilt()
-        """Close the cover tilt."""
+        """Close the cover tilt (micro-down), moving to the next configured position below, if any."""
+        await self.async_micro_step(False)
+
+    async def async_micro_step(self, up):
+        """
+        Issue a micro command and, if it leads to a configured position, report that position.
+        """
+        target = None
+        if self._positions and self._percent_support != LEGACY_POSITIONING:
+            if self._pending_positioning_command is not None:
+                # Settle on an estimated position first, it determines the next configured position
+                await self.async_stop_cover_partially()
+            if up:
+                target = min((p for p in self._positions if p > self._current_position), default=None)
+            else:
+                target = max((p for p in self._positions if p < self._current_position), default=None)
+
+        if target is not None:
+            await self.async_micro_move_to(target, up)
+        elif up:
+            await self._client.async_open_cover_tilt()
+        else:
+            await self._client.async_close_cover_tilt()
+
+    async def async_micro_move_to(self, target_position, up):
+        """
+        Move to a configured position with a single micro command.
+        The position is reported immediately and restored if the command fails.
+        """
+        starting_position = self._current_position
+        self._current_position = target_position
+        self._current_action = ACTION_STOPPED
+        self.async_write_ha_state()
+
+        if up:
+            result = await self._client.async_open_cover_tilt()   # micro-up (mu)
+        else:
+            result = await self._client.async_close_cover_tilt()  # micro-down (md)
+
+        # Don't undo the position if another request has replaced this one in the meantime
+        if not result and self._pending_positioning_command is None and self._current_position == target_position:
+            self._current_position = starting_position
+            self.async_write_ha_state()
 
     async def async_set_cover_position(self, **kwargs):
         """Move the cover to a specific position."""
@@ -572,13 +613,7 @@ class NeoSmartBlindsCover(CoverEntity, RestoreEntity):
                 if self._current_position != pos:
                     if self._pending_positioning_command is not None:
                         await self.async_stop_cover_partially()
-                    if self._current_position < pos:
-                        await self._client.async_open_cover_tilt()   # micro-up (mu)
-                    else:
-                        await self._client.async_close_cover_tilt()  # micro-down (md)
-                    self._current_position = pos
-                    self._current_action = ACTION_STOPPED
-                    self.async_write_ha_state()
+                    await self.async_micro_move_to(pos, self._current_position < pos)
                 return
 
             """Check for any change in position, only act if it has changed"""

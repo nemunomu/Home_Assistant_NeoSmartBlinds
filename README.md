@@ -104,7 +104,9 @@ Determines how requests to position by percentage are handled. As the blinds do 
 2 = Percentage positioning emulated completely by this integration.
 
 **positions** _(int array)_<br>
-If present, list of favourites configured in the blind itself. Use micro-up/down to move from the current position to these positions instead of timing.
+If present, list of favourites configured in the blind itself. Use micro-up/down to move from the current position to these positions instead of timing. <br>
+The tilt open/close buttons also report the next listed position in that direction. If there is none, the command is still sent but the position is left unchanged. <br>
+Ignored if percent_support is zero.
 
 Notes:
 - If the blind is controlled outside of HA (e.g. in native app, using remote), this integration has no mechanism to discover the position from the hub so HA will get out of sync with the blind.
@@ -120,9 +122,14 @@ Optional starting position for the blind when HA starts up. If not specified, th
 
 **parent_group** _(String)_<br>
 See blind_code for instructions on how to find the room code. This parameter is optional. <br>
-If the same group is specified for multiple blinds, the integration will pause briefly (250ms) before issuing a command to see whether to 
-send to the individual blind or to the parent group. As the hub is limited in the number of requests it can handle, this can help in cases
-where multiple blinds are controlled in home assistant or via Homekit / Alexa etc. 
+If the same group is specified for multiple blinds, the integration waits up to 100ms after the first command to see whether every blind configured with that group is sent the same command:
+- If they all are, a single command is sent to the parent group.
+- Otherwise, each blind is sent its own command.
+
+Commands to the hub are spaced at least 2 seconds apart, so blinds that are not grouped start moving one after another. As the hub is limited in the number of requests it can handle, grouping can help in cases
+where multiple blinds are controlled in home assistant or via Homekit / Alexa etc. <br>
+List every blind in the group in Home Assistant. The integration only counts the blinds it knows about, but a group command moves all blinds in the group. <br>
+Favourite positions set with the tilt slider are never grouped.
 
 <br><br>
 
