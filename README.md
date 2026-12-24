@@ -104,7 +104,9 @@ Determines how requests to position by percentage are handled. As the blinds do 
 2 = Percentage positioning emulated completely by this integration.
 
 **positions** _(int array)_<br>
-If present, list of favourites configured in the blind itself. Use micro-up/down to move from the current position to these positions instead of timing.
+If present, list of favourites configured in the blind itself. Use micro-up/down to move from the current position to these positions instead of timing. <br>
+The tilt open/close buttons also report the next listed position in that direction. If there is none, the command is still sent but the position is left unchanged. <br>
+Ignored if percent_support is zero.
 
 Notes:
 - If the blind is controlled outside of HA (e.g. in native app, using remote), this integration has no mechanism to discover the position from the hub so HA will get out of sync with the blind.
