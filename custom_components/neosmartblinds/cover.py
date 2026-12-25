@@ -59,6 +59,8 @@ _LOGGER = logging.getLogger(__name__)
 
 LOGGER = logging.getLogger(__name__)
 
+ACTION_NAMES = {ACTION_STOPPED: 'stopped', ACTION_OPENING: 'opening', ACTION_CLOSING: 'closing'}
+
 PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
     {
         vol.Required(CONF_HOST, description="hostname / IP of hub"): cv.string,
@@ -382,8 +384,24 @@ class NeoSmartBlindsCover(CoverEntity, RestoreEntity):
             else:
                 self._current_position = 50
 
+        LOGGER.debug('{} starting position={}, restored state={}'.format(
+            self._name, self._current_position, last_state))
+
+    def log_request(self, request):
+        """Log a request made by ha together with the state it applies to."""
+        pending = self._pending_positioning_command
+        LOGGER.debug('{} requested: {}, current position={}, pending target={}'.format(
+            self._name, request, self._current_position, pending.target_position if pending is not None else None))
+
+    def report_state(self, reason):
+        """Send the current state to ha."""
+        LOGGER.debug('{} reporting to ha: position={}, action={} ({})'.format(
+            self._name, self._current_position, ACTION_NAMES[self._current_action], reason))
+        self.async_write_ha_state()
+
     async def async_close_cover(self, **kwargs):
         """Fully close the cover."""
+        self.log_request('close')
         # Be pessimistic and ensure that a command is always issued. To do this, ensure
         # any pending request is stopped first
         if self._pending_positioning_command is not None:
@@ -414,13 +432,14 @@ class NeoSmartBlindsCover(CoverEntity, RestoreEntity):
             # Put the positioning request on the ha queue to run in parallel but don't await it here (we want to continue)
             self.hass.async_create_task(self.async_cover_closed_to_position())
             # Finally, update the state to reflect that the command is in flight
-            self.async_write_ha_state()
+            self.report_state('closing')
         else:
             # The request failed, just go through the motions of completion
             self.cover_change_complete(False)
 
     async def async_open_cover(self, **kwargs):
         """Fully open the cover."""
+        self.log_request('open')
         # Be pessimistic and ensure that a command is always issued. To do this, ensure
         # any pending request is stopped first
         if self._pending_positioning_command is not None:
@@ -451,7 +470,7 @@ class NeoSmartBlindsCover(CoverEntity, RestoreEntity):
             self.hass.async_create_task(self.async_cover_opened_to_position())
             LOGGER.info('{} commanded opening to {}'.format(self._name, target_position))
             # Finally, update the state to reflect that the command is in flight
-            self.async_write_ha_state()
+            self.report_state('opening')
         else:
             # The request failed, just go through the motions of completion
             self.cover_change_complete(False)
@@ -499,10 +518,11 @@ class NeoSmartBlindsCover(CoverEntity, RestoreEntity):
             else:
                 self._stopped.set()
             # Finally, notify ha of the state change
-            self.async_write_ha_state()
+            self.report_state('move complete' if result else 'move failed, restoring position')
 
     async def async_stop_cover(self, **kwargs):
         """Stop the cover."""
+        self.log_request('stop')
         await self.async_stop_cover_partially()
         if self.pending_positioning_command is not None:
             LOGGER.info('{} stopped and cleaning up'.format(self._name))
@@ -528,10 +548,12 @@ class NeoSmartBlindsCover(CoverEntity, RestoreEntity):
         
     async def async_open_cover_tilt(self, **kwargs):
         """Open the cover tilt (micro-up), moving to the next configured position above, if any."""
+        self.log_request('tilt open')
         await self.async_micro_step(True)
 
     async def async_close_cover_tilt(self, **kwargs):
         """Close the cover tilt (micro-down), moving to the next configured position below, if any."""
+        self.log_request('tilt close')
         await self.async_micro_step(False)
 
     async def async_micro_step(self, up):
@@ -563,20 +585,24 @@ class NeoSmartBlindsCover(CoverEntity, RestoreEntity):
         starting_position = self._current_position
         self._current_position = target_position
         self._current_action = ACTION_STOPPED
-        self.async_write_ha_state()
+        self.report_state('micro move')
 
         if up:
             result = await self._client.async_open_cover_tilt()   # micro-up (mu)
         else:
             result = await self._client.async_close_cover_tilt()  # micro-down (md)
 
+        LOGGER.debug('{} micro move {} to {}, command sent={}'.format(
+            self._name, 'up' if up else 'down', target_position, bool(result)))
+
         # Don't undo the position if another request has replaced this one in the meantime
         if not result and self._pending_positioning_command is None and self._current_position == target_position:
             self._current_position = starting_position
-            self.async_write_ha_state()
+            self.report_state('micro move failed, restoring position')
 
     async def async_set_cover_position(self, **kwargs):
         """Move the cover to a specific position."""
+        self.log_request('set position {}'.format(kwargs['position']))
         await self.async_adjust_blind(kwargs['position'])
 
     async def async_set_fav_position(self, pos):
@@ -584,9 +610,10 @@ class NeoSmartBlindsCover(CoverEntity, RestoreEntity):
         position = await self._client.async_set_fav_position(pos)
         if isinstance(position, int):
             self._current_position = position
-            self.async_write_ha_state()
+            self.report_state('favourite position')
 
     async def async_set_cover_tilt_position(self, **kwargs):
+        self.log_request('set tilt position {}'.format(kwargs['tilt_position']))
         await self.async_set_fav_position(kwargs['tilt_position'])
 
     """Adjust the blind based on the pos value send"""

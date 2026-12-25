@@ -219,36 +219,47 @@ class NeoTcpCommandSender(NeoCommandSender):
     async def async_send_command_to_device(self, command, device):
         """Command sender for TCP"""
 
+        mc = ""
+        if self._motor_code:
+            mc = "!{}".format(self._motor_code)
+
+        complete_command = device + "-" + command + mc + '\r\n'
+
         async def async_sender():
             """
-            Wrap all the IO in an awaitable closure so a timeout can be put on it in the outer function
+            Wrap connecting and sending in an awaitable closure so a timeout can be put on it in the outer function
             """
             reader, writer = await asyncio.open_connection(self._host, self._port)
-
-            mc = ""
-            if self._motor_code:
-                mc = "!{}".format(self._motor_code)
-
-            complete_command = device + "-" + command + mc + '\r\n'
-            _LOGGER.debug("{}, Tx: {}".format(device, complete_command))
+            _LOGGER.debug("{}, Tx: {!r}".format(device, complete_command))
             writer.write(complete_command.encode())
             await writer.drain()
-
-            try:
-                response = await asyncio.wait_for(reader.read(), timeout=DEFAULT_RESPONSE_TIMEOUT)
-                _LOGGER.debug("{}, Rx: {}".format(device, response.decode()))
-            except asyncio.TimeoutError:
-                # The command has been sent, the hub just hasn't closed the connection
-                _LOGGER.debug("{}, connection still open after {}s".format(device, DEFAULT_RESPONSE_TIMEOUT))
-
-            writer.close()
-            await writer.wait_closed()
+            return reader, writer
 
         try:
-            await asyncio.wait_for(async_sender(), timeout=DEFAULT_IO_TIMEOUT)
-            return self.on_io_complete()
+            reader, writer = await asyncio.wait_for(async_sender(), timeout=DEFAULT_IO_TIMEOUT)
         except Exception as e:
+            _LOGGER.debug("{}, failed to send {!r}: {!r}".format(device, complete_command, e))
             return self.on_io_complete(e)
+
+        # The command has been sent. The hub doesn't confirm that the blind moved, so whatever happens to
+        # the connection from here on says nothing about the command and must not be reported as a failure.
+        try:
+            response = await asyncio.wait_for(reader.read(), timeout=DEFAULT_RESPONSE_TIMEOUT)
+            _LOGGER.debug("{}, Rx: {!r}, hub closed the connection".format(device, response))
+            # Only decoded to detect a response that isn't text
+            response.decode()
+        except asyncio.TimeoutError:
+            _LOGGER.debug("{}, connection still open after {}s".format(device, DEFAULT_RESPONSE_TIMEOUT))
+        except Exception as e:
+            _LOGGER.debug("{}, error after command was sent, ignored: {!r}".format(device, e))
+
+        try:
+            writer.close()
+            await asyncio.wait_for(writer.wait_closed(), timeout=DEFAULT_RESPONSE_TIMEOUT)
+        except Exception as e:
+            _LOGGER.debug("{}, error after command was sent, ignored: {!r} (closing)".format(device, e))
+
+        return self.on_io_complete()
 
 class NeoHttpCommandSender(NeoCommandSender):
     def __init__(self, http_session_factory, host, the_id, device, port, motor_code):
