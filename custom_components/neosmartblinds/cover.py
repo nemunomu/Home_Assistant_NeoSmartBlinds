@@ -380,7 +380,8 @@ class NeoSmartBlindsCover(CoverEntity, RestoreEntity):
         last_state = await self.async_get_last_state()
         if self._current_position is None:
             if last_state is not None and ATTR_CURRENT_POSITION in last_state.attributes:
-                self._current_position = last_state.attributes[ATTR_CURRENT_POSITION]
+                # Earlier versions could save False instead of 0
+                self._current_position = int(last_state.attributes[ATTR_CURRENT_POSITION])
             else:
                 self._current_position = 50
 
@@ -608,9 +609,11 @@ class NeoSmartBlindsCover(CoverEntity, RestoreEntity):
     async def async_set_fav_position(self, pos):
         # Position doesn't resemble reality so the state is likely to get out of step
         position = await self._client.async_set_fav_position(pos)
-        if isinstance(position, int):
+        if position is not None:
             self._current_position = position
             self.report_state('favourite position')
+        else:
+            LOGGER.debug('{} no favourite command sent for {}, position unchanged'.format(self._name, pos))
 
     async def async_set_cover_tilt_position(self, **kwargs):
         self.log_request('set tilt position {}'.format(kwargs['tilt_position']))
