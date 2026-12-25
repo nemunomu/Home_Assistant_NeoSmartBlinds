@@ -362,13 +362,14 @@ class NeoSmartBlind:
         return False
 
     async def async_set_fav_position(self, pos):
+        """Move to a favourite. Returns the position to report, or None if no favourite command was sent"""
         if pos <= 25:
             if await self._command_sender.async_send_command(CMD_FAV):
                 return 25
         if pos >= 75:
             if await self._command_sender.async_send_command(CMD_FAV_2):
                 return 75
-        return False
+        return None
 
 
 
