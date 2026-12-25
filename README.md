@@ -134,6 +134,16 @@ Favourite positions set with the tilt slider are never grouped.
 <br><br>
 
 
+### Debug logging
+
+To log every request from Home Assistant, every command sent to the hub and every position reported back, add this to configuration.yaml and restart:
+```
+logger:
+  default: warning
+  logs:
+    custom_components.neosmartblinds: debug
+```
+
 Entity Options in UI:
 
 ![Entity Options](doc_images/EntityOptions.JPG)
